@@ -83,6 +83,7 @@ func (l *recordingLogger) count(messages *[]string, prefix string) int {
 
 func newIndexMigrationEnv(t *testing.T) *indexMigrationEnv {
 	t.Helper()
+	skipIfMongoUnreachable(t)
 
 	cfg := newMongoTestConfig(fmt.Sprintf("test_idx_mig_%d", time.Now().UnixNano()))
 	uri := fmt.Sprintf("mongodb://%s:%s@%s/%s?replicaSet=%s&authSource=%s",

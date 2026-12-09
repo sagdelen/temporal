@@ -2,13 +2,45 @@ package mongodb_test
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 
 	"go.temporal.io/server/common/config"
 	"go.temporal.io/server/temporal/environment"
 )
+
+const mongoProbeTimeout = 2 * time.Second
+
+var (
+	mongoProbeOnce sync.Once
+	mongoProbeErr  error
+)
+
+// skipIfMongoUnreachable skips the test when no configured MongoDB host accepts
+// a TCP connection. The probe runs once per test binary. Without it, every
+// MongoDB-backed test waits for its own driver timeout before skipping, which
+// adds up to many minutes in CI jobs that have no MongoDB.
+func skipIfMongoUnreachable(t testing.TB) {
+	t.Helper()
+	mongoProbeOnce.Do(func() {
+		for _, host := range newMongoTestConfig("").Hosts {
+			conn, err := net.DialTimeout("tcp", host, mongoProbeTimeout)
+			if err == nil {
+				_ = conn.Close()
+				mongoProbeErr = nil
+				return
+			}
+			mongoProbeErr = err
+		}
+	})
+	if mongoProbeErr != nil {
+		t.Skipf("MongoDB not reachable: %v", mongoProbeErr)
+	}
+}
 
 // newMongoTestConfig constructs a MongoDB config suitable for local unit tests.
 // It honors the docker-compose defaults (temporal/temporal credentials, admin auth source)

@@ -43,6 +43,7 @@ type bufferedEventsEnv struct {
 
 func newBufferedEventsEnv(t *testing.T) *bufferedEventsEnv {
 	t.Helper()
+	skipIfMongoUnreachable(t)
 
 	cfg := newMongoTestConfig(fmt.Sprintf("test_buffered_%d", time.Now().UnixNano()))
 	uri := fmt.Sprintf("mongodb://%s:%s@%s/%s?replicaSet=%s&authSource=%s",

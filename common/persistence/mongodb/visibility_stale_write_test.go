@@ -46,6 +46,7 @@ type (
 
 func newVisibilityStaleEnv(t *testing.T) *visibilityStaleEnv {
 	t.Helper()
+	skipIfMongoUnreachable(t)
 
 	cfg := newMongoTestConfig(fmt.Sprintf("test_vis_stale_%d", time.Now().UnixNano()))
 	uri := fmt.Sprintf("mongodb://%s:%s@%s/%s?replicaSet=%s&authSource=%s",

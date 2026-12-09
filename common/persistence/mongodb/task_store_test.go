@@ -33,6 +33,7 @@ func TestTaskStoreSuite(t *testing.T) {
 }
 
 func (s *TaskStoreSuite) SetupSuite() {
+	skipIfMongoUnreachable(s.T())
 	s.dbName = fmt.Sprintf("temporal_test_tasks_%d", time.Now().UnixNano())
 	cfg := newMongoTestConfig(s.dbName)
 	cfg.ConnectTimeout = 10 * time.Second
@@ -238,6 +239,7 @@ func (s *TaskStoreSuite) TestCreateTasksWriteFencing() {
 }
 
 func TestCreateTasks(t *testing.T) {
+	skipIfMongoUnreachable(t)
 	dbName := fmt.Sprintf("temporal_test_tasks_%d", time.Now().UnixNano())
 	cfg := newMongoTestConfig(dbName)
 	cfg.ConnectTimeout = 10 * time.Second

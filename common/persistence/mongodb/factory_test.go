@@ -25,6 +25,7 @@ func TestFactoryConnectionFailure(t *testing.T) {
 }
 
 func TestFactoryReplicaSet(t *testing.T) {
+	skipIfMongoUnreachable(t)
 	cfg := config.MongoDB{
 		Hosts:          []string{"localhost:27017", "localhost:27018", "localhost:27019"},
 		DatabaseName:   "temporal_test",

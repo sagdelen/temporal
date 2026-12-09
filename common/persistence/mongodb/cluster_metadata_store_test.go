@@ -29,6 +29,7 @@ func TestClusterMetadataStoreSuite(t *testing.T) {
 }
 
 func (s *ClusterMetadataStoreSuite) SetupSuite() {
+	skipIfMongoUnreachable(s.T())
 	s.dbName = fmt.Sprintf("temporal_test_cluster_metadata_%d", time.Now().UnixNano())
 	cfg := newMongoTestConfig(s.dbName)
 	cfg.ConnectTimeout = 10 * time.Second

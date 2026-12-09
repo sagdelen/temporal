@@ -130,6 +130,7 @@ func (c *hookCollection) UpdateOne(ctx context.Context, filter interface{}, upda
 
 func newFenceEnv(t *testing.T) *fenceEnv {
 	t.Helper()
+	skipIfMongoUnreachable(t)
 
 	cfg := newMongoTestConfig(fmt.Sprintf("test_fence_%d", time.Now().UnixNano()))
 	uri := fmt.Sprintf("mongodb://%s:%s@%s/%s?replicaSet=%s&authSource=%s",

@@ -51,6 +51,7 @@ type duplicateTaskEnv struct {
 
 func newDuplicateTaskEnv(t *testing.T) *duplicateTaskEnv {
 	t.Helper()
+	skipIfMongoUnreachable(t)
 
 	cfg := newMongoTestConfig(fmt.Sprintf("test_dup_task_%d", time.Now().UnixNano()))
 	uri := fmt.Sprintf("mongodb://%s:%s@%s/%s?replicaSet=%s&authSource=%s",
