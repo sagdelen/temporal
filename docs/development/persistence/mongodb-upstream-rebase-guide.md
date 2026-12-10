@@ -13,7 +13,7 @@
   - [CI/CD Tag System and Docker Publishing](#cicd-tag-system-and-docker-publishing)
     - [Tag Types](#tag-types)
     - [CI Pipeline Behavior](#ci-pipeline-behavior)
-    - [Docker Image Tags (3-Tier Strategy)](#docker-image-tags-3-tier-strategy)
+    - [Docker Image Tags](#docker-image-tags)
     - [Release Workflow](#release-workflow)
   - [Procedure](#procedure)
     - [1. Identify Target Tag](#1-identify-target-tag)
@@ -63,77 +63,85 @@ cherry-picked onto each new upstream tag.
 
 ## Naming Conventions
 
-| Item              | Pattern                                    | Example                                       |
-| ----------------- | ------------------------------------------ | --------------------------------------------- |
-| **Dev branch**    | `mongo/{upstream-tag}-dev`                 | `mongo/v1.31.0-151.5-dev`                     |
-| **Stable branch** | `mongo/{upstream-tag}`                     | `mongo/v1.31.0-151.5`                         |
-| **Release tag**   | `{upstream-tag}-mongo.{month}-{timestamp}` | `v1.31.0-151.5-mongo.3-20260315T140000Z`      |
-| **Fast tag**      | `{release-tag}-fast`                       | `v1.31.0-151.5-mongo.3-20260315T140000Z-fast` |
+| Item              | Pattern                                             | Example                                  |
+| ----------------- | --------------------------------------------------- | ---------------------------------------- |
+| **Dev branch**    | `mongo/{upstream-tag}-dev`                          | `mongo/v1.31.0-151.5-dev`                |
+| **Stable branch** | `mongo/{upstream-tag}`                              | `mongo/v1.31.0-151.5`                    |
+| **Release tag**   | `{upstream-tag}-mongo.{build}[-{timestamp}]`        | `v1.31.0-151.5-mongo.13`                 |
+| **Fast tag**      | `{upstream-tag}-mongo.{build}[-{timestamp}]-fast`   | `v1.31.0-151.5-mongo.14-fast`            |
 
 Notes:
 
-- The number after `mongo.` is the **calendar month** of the release (e.g., `mongo.3` = March).
+- The number after `mongo.` is a **build number** shared by all upstream versions. Every build
+  gets a new, strictly greater number, so `mongo.{build}` alone identifies a build.
 - The `-dev` branch is for active development; it gets promoted to the stable branch once tests pass.
-- Tags with the `-fast` suffix indicate CI builds that only ran MongoDB-specific tests.
+- Prefer creating tags with the **Tag Release** workflow (Actions → Tag Release → Run workflow,
+  or `gh workflow run tag-release.yml -f ref=mongo/v1.31.0-151.5-dev -f base_version=1.31.0-151.5`).
+  It allocates the next build number, pushes the tag, and runs tests and the Docker build.
+  Optional inputs: `timestamp` (append a UTC timestamp) and `skip_tests` (fast build).
+- Manually pushed tags are still built, but the run fails without publishing anything if the
+  build number is not greater than every existing build number.
+- Tags with the `-fast` suffix skip the test suite entirely; the suffix is kept in the image tag.
+- The Docker image is published only under its own full tag (without the `v` prefix) and an
+  existing image tag is never overwritten. There are no floating tags such as `1.31.0-mongo`.
 - Upstream tags may include **major/minor version bumps** (e.g., `v1.30.0` → `v1.31.0`). The procedure
   handles this transparently — the branch/tag naming always mirrors the upstream tag verbatim.
 
 ## CI/CD Tag System and Docker Publishing
 
-> **Key takeaway:** Pushing a branch alone does NOT trigger CI. You must push a **git tag**
-> matching `v*-mongo.*` to trigger the release pipeline.
+> **Key takeaway:** Pushing a branch alone does NOT trigger CI. Run the **Tag Release**
+> workflow (or push a git tag matching `v*-mongo.*`) to trigger the release pipeline.
 
 ### Tag Types
 
-The `tag-release.yml` workflow recognizes three tag patterns, all matching the glob `v*-mongo.*`:
+The `tag-release.yml` workflow accepts tags of the form
+`v{upstream}-mongo.{build}[-{YYYYMMDDTHHMMSSZ}][-fast]`:
 
-| Type         | Pattern                                    | Example                                  | Tests | Docker | GitHub Release |
-| ------------ | ------------------------------------------ | ---------------------------------------- | ----- | ------ | -------------- |
-| **Stable**   | `v{upstream}-mongo.{N}`                    | `v1.30.0-148.6-mongo.2`                  | Yes   | Yes    | Yes            |
-| **Datetime** | `v{upstream}-mongo.{N}-{YYYYMMDDTHHMMSSZ}` | `v1.30.0-148.6-mongo.2-20260301T140000Z` | Yes   | Yes    | No             |
-| **Fast**     | `v{upstream}-mongo.{N}-fast`               | `v1.30.0-148.6-mongo.2-fast`             | No    | Yes    | No             |
+| Type         | Example                                   | Tests | Docker | GitHub Release |
+| ------------ | ----------------------------------------- | ----- | ------ | -------------- |
+| **Regular**  | `v1.30.0-148.6-mongo.13`                  | Yes   | Yes    | Yes            |
+| **Datetime** | `v1.30.0-148.6-mongo.13-20261210T140000Z` | Yes   | Yes    | Yes            |
+| **Fast**     | `v1.30.0-148.6-mongo.13-fast`             | No    | Yes    | No             |
 
-- **Stable** tags are used for official releases. CI runs all tests and creates a GitHub Release.
-- **Datetime** tags are for development/CI builds that need full verification but no formal release.
-- **Fast** tags skip tests entirely — useful for quickly pushing a Docker image when tests were already validated locally.
+- The timestamp suffix is optional and informational only; the build number already makes
+  every tag unique.
+- **Fast** tags skip tests entirely. The `-fast` suffix stays in the image tag so untested
+  images are always recognizable.
+- Any other tag format, or a build number that is not greater than every existing build
+  number, fails the run before anything is published.
 
 ### CI Pipeline Behavior
 
 ```
-git push tag v1.30.0-148.6-mongo.2
+Run workflow (ref, base_version)        git push tag v1.30.0-148.6-mongo.13
+       │                                        │
+       ▼                                        ▼
+  tag-release.yml ─────────────────────────────┘
        │
-       ▼
-  tag-release.yml (triggered by v*-mongo.*)
-       │
-       ├── determine (classify tag type)
+       ├── determine (allocate/validate build number, push tag on dispatch)
        │
        ├── tests (run-tests.yml) ← skipped for -fast tags
        │
-       ├── docker (docker-build-push.yml) ← always runs
+       ├── docker (docker-build-push.yml) ← always runs, one immutable tag
        │
-       └── release (GitHub Release) ← only for stable tags
+       └── release (GitHub Release) ← after tests and docker succeed; not for -fast
 ```
 
-### Docker Image Tags (3-Tier Strategy)
+### Docker Image Tags
 
-When Docker images are published, `docker-build-push.yml` generates three tag tiers:
-
-| Tier       | Format                        | Example                                 | Updates when…                                            |
-| ---------- | ----------------------------- | --------------------------------------- | -------------------------------------------------------- |
-| **Base**   | `{major.minor.patch}-mongo`   | `1.30.0-mongo`                          | Major/minor/patch changes (acts as "latest" for version) |
-| **Plugin** | `{upstream.patch}-mongo.{N}`  | `1.30.0-148.6-mongo.2`                  | Cloud patch or plugin revision changes                   |
-| **Full**   | `{plugin}-{YYYYMMDDTHHMMSSZ}` | `1.30.0-148.6-mongo.2-20260301T140000Z` | Every build (unique per build)                           |
-
-For stable tags without a timestamp suffix, Plugin and Full tags are identical.
+`docker-build-push.yml` publishes exactly one tag per build: the git tag without the `v`
+prefix. The build fails instead of overwriting an existing image tag. There are no floating
+tags; the legacy `1.30.0`, `1.30.0-mongo`, `1.31.0` and `1.31.0-mongo` tags are frozen and
+must not be used.
 
 **Docker Hub repository:** `agdelen/temporal`
 
 ```bash
-# Pull by stable plugin tag (recommended for production)
-docker pull agdelen/temporal:1.30.0-148.6-mongo.2
+# Pull a specific build
+docker pull agdelen/temporal:1.30.0-148.6-mongo.13
 
-# Pull latest for v1.30
-docker pull agdelen/temporal:1.30.0-mongo
+# Production: pin the digest shown in the workflow run summary
+docker pull agdelen/temporal@sha256:<digest>
 ```
 
 ### Release Workflow
@@ -141,26 +149,21 @@ docker pull agdelen/temporal:1.30.0-mongo
 After verification is complete on the `-dev` branch:
 
 ```bash
-# 1. Push the branch (no CI triggered — just for remote backup)
+# 1. Push the branch (no CI triggered)
 git push origin mongo/v1.30.0-148.6-dev
 
-# 2. Create and push the release tag (this triggers CI)
-git tag v1.30.0-148.6-mongo.2
-git push origin v1.30.0-148.6-mongo.2
+# 2. Run Tag Release; it allocates the next build number and pushes the tag
+gh workflow run tag-release.yml --ref mongo/v1.30.0-148.6-dev \
+  -f ref=mongo/v1.30.0-148.6-dev -f base_version=1.30.0-148.6
 
 # 3. CI automatically:
 #    - Runs all tests (run-tests.yml)
-#    - Builds & pushes Docker image with 3-tier tags
-#    - Creates GitHub Release (for stable tags)
+#    - Builds & pushes the Docker image under its single immutable tag
+#    - Creates a GitHub Release once tests and the Docker build succeed
 ```
 
-> **Tip:** Use `-fast` suffix for a quick Docker-only build when you've already
-> verified tests locally:
->
-> ```bash
-> git tag v1.30.0-148.6-mongo.2-fast
-> git push origin v1.30.0-148.6-mongo.2-fast
-> ```
+> **Tip:** Add `-f skip_tests=true` for a quick Docker-only build (tag gets `-fast`), and
+> `-f timestamp=true` to append a UTC timestamp to the tag.
 
 ## Procedure
 
@@ -355,7 +358,7 @@ to a new upstream tag. Replace `{PLACEHOLDER}` values.
 - Current MongoDB dev branch: `mongo/{CURRENT_TAG}-dev` (e.g., `mongo/v1.30.0-148.3-dev`)
 - Target upstream tag: `{TARGET_TAG}` (e.g., `v1.31.0-151.5`)
 - MongoDB Go Driver version: `go.mongodb.org/mongo-driver@v1.17.6`
-- MongoDB tag month suffix: `mongo.{MONTH}` (e.g., `mongo.3` for March)
+- MongoDB build number: allocated by the Tag Release workflow (`mongo.{build}`; do not reuse or pick by hand)
 
 ### Instructions
 

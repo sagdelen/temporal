@@ -1,56 +1,137 @@
 name: Tag Release (Tests + Docker)
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Build {0} from {1}', inputs.base_version, inputs.ref) || github.ref_name }}
 
 on:
   push:
     tags:
       - "v*-mongo.*"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA to build (e.g., mongo/v1.30.0-148.6-dev)"
+        required: true
+        type: string
+      base_version:
+        description: "Upstream base version {X.Y.Z}-{P.Q} (e.g., 1.30.0-148.6)"
+        required: true
+        type: string
+      timestamp:
+        description: "Append a UTC timestamp to the tag"
+        type: boolean
+        default: false
+      skip_tests:
+        description: "Fast build: skip the test suite (the tag gets a -fast suffix)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
   actions: read
 
 concurrency:
-  group: tag-${{ github.ref }}
+  group: tag-release-${{ github.event_name == 'push' && github.ref || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   determine:
     runs-on: ubuntu-latest
+    # Serializes build number allocation and validation across runs.
+    concurrency:
+      group: tag-release-build-number
+      cancel-in-progress: false
     outputs:
       tag: ${{ steps.determine.outputs.tag }}
-      docker_tag: ${{ steps.determine.outputs.docker_tag }}
       skip_tests: ${{ steps.determine.outputs.skip_tests }}
-      build_docker: ${{ steps.determine.outputs.build_docker }}
-      is_stable: ${{ steps.determine.outputs.is_stable }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
       - name: Determine tag
         id: determine
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_VERSION: ${{ inputs.base_version }}
+          WITH_TIMESTAMP: ${{ inputs.timestamp }}
+          SKIP_TESTS_INPUT: ${{ inputs.skip_tests }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          DOCKER_TAG="$TAG"
-          # Fast build: skip tests, docker only
-          if [[ "$TAG" =~ -fast$ ]]; then
+          set -euo pipefail
+          shopt -s inherit_errexit
+
+          # Format: v{X.Y.Z}-{P.Q}-mongo.{N}[-{YYYYMMDDTHHMMSSZ}][-fast]
+          # N is a build number shared by all versions and must strictly increase.
+          TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+-mongo\.([0-9]+)(-[0-9]{8}T[0-9]{6}Z)?(-fast)?$'
+
+          # Prints the highest build number among all tags except the given one.
+          max_build_number() {
+            local exclude="$1" max=0 tags t n
+            tags=$(git tag -l 'v*-mongo.*')
+            while IFS= read -r t; do
+              if [[ "$t" != "$exclude" && "$t" =~ $TAG_PATTERN ]]; then
+                n=$((10#${BASH_REMATCH[1]}))
+                if (( n > max )); then
+                  max=$n
+                fi
+              fi
+            done <<< "$tags"
+            echo "$max"
+          }
+
+          git fetch --force --tags origin
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ ! "$BASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::base_version '${BASE_VERSION}' must look like {X.Y.Z}-{P.Q} (e.g., 1.30.0-148.6)"
+              exit 1
+            fi
+
+            LATEST=$(max_build_number "")
+            TAG="v${BASE_VERSION}-mongo.$(( LATEST + 1 ))"
+            if [[ "$WITH_TIMESTAMP" == "true" ]]; then
+              TAG="${TAG}-$(date -u +%Y%m%dT%H%M%SZ)"
+            fi
+            if [[ "$SKIP_TESTS_INPUT" == "true" ]]; then
+              TAG="${TAG}-fast"
+            fi
+
+            # Pushing a tag ref is atomic: it is rejected if the tag already exists.
+            git push origin "$(git rev-parse HEAD):refs/tags/${TAG}"
+            git fetch --force --tags origin
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+
+          if [[ ! "$TAG" =~ $TAG_PATTERN ]]; then
+            echo "::error::Tag '${TAG}' does not match v{X.Y.Z}-{P.Q}-mongo.{N}[-{YYYYMMDDTHHMMSSZ}][-fast]"
+            exit 1
+          fi
+          BUILD_NUMBER=$((10#${BASH_REMATCH[1]}))
+
+          MAX_OTHER=$(max_build_number "$TAG")
+          if (( BUILD_NUMBER <= MAX_OTHER )); then
+            echo "::error::Build number ${BUILD_NUMBER} of '${TAG}' is not greater than the latest build number ${MAX_OTHER}. Delete this tag and use mongo.$(( MAX_OTHER + 1 )), or run this workflow manually to allocate one."
+            exit 1
+          fi
+
+          if [[ "$TAG" == *-fast ]]; then
             SKIP_TESTS=true
-            BUILD_DOCKER=true
-            IS_STABLE=false
-            # Remove -fast suffix from Docker tag
-            DOCKER_TAG="${TAG%-fast}"
-          # Datetime tag: tests + docker (parallel)
-          elif [[ "$TAG" =~ ^v.*-mongo\.[0-9]+-[0-9]{8}T[0-9]{6}Z$ ]]; then
-            SKIP_TESTS=false
-            BUILD_DOCKER=true
-            IS_STABLE=false
-          # Stable tag: tests + docker + release
           else
             SKIP_TESTS=false
-            BUILD_DOCKER=true
-            IS_STABLE=true
           fi
+
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "docker_tag=$DOCKER_TAG" >> "$GITHUB_OUTPUT"
           echo "skip_tests=$SKIP_TESTS" >> "$GITHUB_OUTPUT"
-          echo "build_docker=$BUILD_DOCKER" >> "$GITHUB_OUTPUT"
-          echo "is_stable=$IS_STABLE" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Build ${BUILD_NUMBER}"
+            echo ""
+            echo "**Git tag:** \`${TAG}\`"
+            echo ""
+            echo "**Image:** \`agdelen/temporal:${TAG#v}\`"
+            echo ""
+            echo "**Tests:** $([[ "$SKIP_TESTS" == "true" ]] && echo "skipped (fast build)" || echo "enabled")"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   tests:
     needs: determine
@@ -63,15 +144,14 @@ jobs:
 
   docker:
     needs: determine
-    if: needs.determine.outputs.build_docker == 'true'
     uses: ./.github/workflows/docker-build-push.yml
     with:
-      tag: ${{ needs.determine.outputs.docker_tag }}
+      tag: ${{ needs.determine.outputs.tag }}
     secrets: inherit
 
   release:
-    needs: [determine, tests]
-    if: needs.determine.outputs.is_stable == 'true'
+    needs: [determine, tests, docker]
+    if: needs.determine.outputs.skip_tests != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Create GitHub Release

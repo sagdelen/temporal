@@ -26,8 +26,8 @@ MongoDB persistence implements all required Temporal persistence interfaces:
 ### Using Docker
 
 ```bash
-# Pull the MongoDB-enabled Temporal image
-docker pull agdelen/temporal:1.30.0
+# Pull the MongoDB-enabled Temporal image (always use a full, immutable tag)
+docker pull agdelen/temporal:1.30.0-148.6-mongo.2-20260301T171107Z
 
 # Start with Docker Compose (includes MongoDB)
 docker compose -f docker/docker-compose-mongodb.yml up -d
@@ -60,12 +60,24 @@ persistence:
 
 ## Docker Images
 
-### Available Tags
+### Image Tags
 
-| Tag                               | Description                        |
-| --------------------------------- | ---------------------------------- |
-| `agdelen/temporal:1.30.0`         | Latest stable with MongoDB support |
-| `agdelen/temporal:1.30.0-mongo.X` | Specific MongoDB release           |
+Every image is published under exactly one immutable tag that matches its git tag
+(without the `v` prefix). An existing tag is never overwritten, and there are no
+floating tags such as `1.30.0` or `1.30.0-mongo`.
+
+| Tag                                                 | Description                                     |
+| --------------------------------------------------- | ----------------------------------------------- |
+| `agdelen/temporal:1.30.0-148.6-mongo.13`            | Build 13 on top of upstream `v1.30.0-148.6`     |
+| `agdelen/temporal:1.30.0-148.6-mongo.13-{UTC time}` | Same, with an optional build timestamp          |
+| `agdelen/temporal:1.30.0-148.6-mongo.13-fast`       | Fast build: **the test suite was skipped**      |
+
+For production, pin the full tag or, preferably, the image digest
+(`agdelen/temporal@sha256:...`). The digest of each build is shown in the workflow
+run summary.
+
+> The legacy floating tags `1.30.0`, `1.30.0-mongo`, `1.31.0` and `1.31.0-mongo` are
+> no longer updated. Do not use them.
 
 ### Building Your Own Image
 
@@ -88,20 +100,23 @@ docker build -t my-temporal:mongodb .
 This fork follows a versioning scheme that tracks upstream Temporal:
 
 ```
-{upstream-version}-mongo.{patch}
+{upstream-tag}-mongo.{build}[-{timestamp}][-fast]
 
-Example: 1.30.0-mongo.1
-         │       │    │
-         │       │    └── MongoDB-specific patch number
-         │       └─────── Indicates MongoDB support
-         └─────────────── Base Temporal version
+Example: 1.30.0-148.6-mongo.13
+         │            │     │
+         │            │     └── Build number (shared by all versions, always increases)
+         │            └──────── Indicates MongoDB support
+         └───────────────────── Upstream Temporal tag
 ```
+
+Build numbers are allocated by the `Tag Release` workflow; see the
+[upstream rebase guide](development/persistence/mongodb-upstream-rebase-guide.md#naming-conventions).
 
 ### Version Compatibility
 
-| MongoDB Fork   | Upstream Temporal | MongoDB Server |
-| -------------- | ----------------- | -------------- |
-| 1.30.0-mongo.1 | 1.30.0            | 6.0+           |
+| MongoDB Fork           | Upstream Temporal | MongoDB Server |
+| ---------------------- | ----------------- | -------------- |
+| `1.30.0-148.*-mongo.*` | 1.30.0            | 6.0+           |
 
 ---
 
