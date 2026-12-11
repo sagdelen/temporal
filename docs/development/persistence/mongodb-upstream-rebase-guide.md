@@ -58,18 +58,27 @@ cherry-picked onto each new upstream tag.
 
 ## Naming Conventions
 
-| Item              | Pattern                                    | Example                                       |
-| ----------------- | ------------------------------------------ | --------------------------------------------- |
-| **Dev branch**    | `mongo/{upstream-tag}-dev`                 | `mongo/v1.31.0-151.5-dev`                     |
-| **Stable branch** | `mongo/{upstream-tag}`                     | `mongo/v1.31.0-151.5`                         |
-| **Release tag**   | `{upstream-tag}-mongo.{month}-{timestamp}` | `v1.31.0-151.5-mongo.3-20260315T140000Z`      |
-| **Fast tag**      | `{release-tag}-fast`                       | `v1.31.0-151.5-mongo.3-20260315T140000Z-fast` |
+| Item              | Pattern                                             | Example                                  |
+| ----------------- | --------------------------------------------------- | ---------------------------------------- |
+| **Dev branch**    | `mongo/{upstream-tag}-dev`                          | `mongo/v1.31.0-151.5-dev`                |
+| **Stable branch** | `mongo/{upstream-tag}`                              | `mongo/v1.31.0-151.5`                    |
+| **Release tag**   | `{upstream-tag}-mongo.{build}[-{timestamp}]`        | `v1.31.0-151.5-mongo.13`                 |
+| **Fast tag**      | `{upstream-tag}-mongo.{build}[-{timestamp}]-fast`   | `v1.31.0-151.5-mongo.14-fast`            |
 
 Notes:
 
-- The number after `mongo.` is the **calendar month** of the release (e.g., `mongo.3` = March).
+- The number after `mongo.` is a **build number** shared by all upstream versions. Every build
+  gets a new, strictly greater number, so `mongo.{build}` alone identifies a build.
 - The `-dev` branch is for active development; it gets promoted to the stable branch once tests pass.
-- Tags with the `-fast` suffix indicate CI builds that only ran MongoDB-specific tests.
+- Prefer creating tags with the **Tag Release** workflow (Actions → Tag Release → Run workflow,
+  or `gh workflow run tag-release.yml -f ref=mongo/v1.31.0-151.5-dev -f base_version=1.31.0-151.5`).
+  It allocates the next build number, pushes the tag, and runs tests and the Docker build.
+  Optional inputs: `timestamp` (append a UTC timestamp) and `skip_tests` (fast build).
+- Manually pushed tags are still built, but the run fails without publishing anything if the
+  build number is not greater than every existing build number.
+- Tags with the `-fast` suffix skip the test suite entirely; the suffix is kept in the image tag.
+- The Docker image is published only under its own full tag (without the `v` prefix) and an
+  existing image tag is never overwritten. There are no floating tags such as `1.31.0-mongo`.
 - Upstream tags may include **major/minor version bumps** (e.g., `v1.30.0` → `v1.31.0`). The procedure
   handles this transparently — the branch/tag naming always mirrors the upstream tag verbatim.
 
@@ -266,7 +275,7 @@ to a new upstream tag. Replace `{PLACEHOLDER}` values.
 - Current MongoDB dev branch: `mongo/{CURRENT_TAG}-dev` (e.g., `mongo/v1.30.0-148.3-dev`)
 - Target upstream tag: `{TARGET_TAG}` (e.g., `v1.31.0-151.5`)
 - MongoDB Go Driver version: `go.mongodb.org/mongo-driver@v1.17.6`
-- MongoDB tag month suffix: `mongo.{MONTH}` (e.g., `mongo.3` for March)
+- MongoDB build number: allocated by the Tag Release workflow (`mongo.{build}`; do not reuse or pick by hand)
 
 ### Instructions
 

@@ -4,14 +4,12 @@ on:
   workflow_call:
     inputs:
       tag:
-        required: false
+        required: true
         type: string
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Docker image tag (e.g., v1.29.2-mongodb.1)"
+        description: "Existing git tag to build (e.g., v1.30.0-148.6-mongo.13)"
         required: true
         type: string
 
@@ -24,10 +22,56 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Resolve image tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="${INPUT_TAG#v}"
+
+          # Each image gets exactly one immutable tag that always carries the build number:
+          # {X.Y.Z}-{P.Q}-mongo.{N}[-{YYYYMMDDTHHMMSSZ}][-fast]
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+-mongo\.[0-9]+(-[0-9]{8}T[0-9]{6}Z)?(-fast)?$ ]]; then
+            echo "::error::Tag '${INPUT_TAG}' does not match v{X.Y.Z}-{P.Q}-mongo.{N}[-{YYYYMMDDTHHMMSSZ}][-fast]"
+            exit 1
+          fi
+
+          if [[ "$VERSION" == 1.29.* ]]; then
+            echo "::error::v1.29 builds are currently disabled. Use v1.30 instead."
+            exit 1
+          fi
+
+          echo "git_tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse to overwrite an existing image tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          IMAGE_REF="${DOCKER_HUB_USERNAME}/${IMAGE_NAME}:${VERSION}"
+          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 \
+            "https://hub.docker.com/v2/repositories/${DOCKER_HUB_USERNAME}/${IMAGE_NAME}/tags/${VERSION}") || true
+          case "$STATUS" in
+            404) ;;
+            200)
+              echo "::error::${IMAGE_REF} already exists. Image tags are immutable; build with a new build number."
+              exit 1
+              ;;
+            *)
+              echo "::error::Could not verify whether ${IMAGE_REF} exists (HTTP ${STATUS})."
+              exit 1
+              ;;
+          esac
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ steps.version.outputs.git_tag }}
           fetch-depth: 0
+
+      - name: Resolve revision
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -38,92 +82,26 @@ jobs:
           username: ${{ env.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Extract version info
-        id: version
-        run: |
-          # Generate timestamp for versioning
-          TIMESTAMP=$(date -u +"%Y%m%dT%H%M%SZ")
-          UNIX_TIMESTAMP=$(date -u +"%s")
-
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-            IS_STABLE="false"
-          elif [ "${{ github.event_name }}" = "release" ]; then
-            TAG="${{ github.event.release.tag_name }}"
-            IS_STABLE="true"
-          else
-            TAG="$GITHUB_REF_NAME"
-            IS_STABLE="false"
-          fi
-
-          # Remove 'v' prefix if exists
-          VERSION="${TAG#v}"
-
-          # Determine if this is v1.29 or v1.30
-          if [[ "$TAG" == *"1.29"* ]]; then
-            TEMPORAL_VERSION="1.29"
-            echo "::error::v1.29 builds are currently disabled. Use v1.30 instead."
-            exit 1
-          elif [[ "$TAG" == *"1.30"* ]]; then
-            TEMPORAL_VERSION="1.30"
-          else
-            TEMPORAL_VERSION="unknown"
-          fi
-
-          # Extract version hierarchy for MongoDB tags
-          # Example: 1.30.0-148.3-mongo.1-20260119T213020Z
-          # Tag strategy:
-          # 1. BASE (1.30.0-mongo) - Updates only when major.minor.patch changes
-          # 2. PLUGIN (1.30.0-148.3-mongo.1) - Updates when cloud patch or plugin revision changes
-          # 3. FULL (1.30.0-148.3-mongo.1-20260119T213020Z) - Unique for every build
-          if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9]+\.[0-9]+)?(-mongo(\.[0-9]+)?)?(-[0-9]{8}T[0-9]{6}Z)?$ ]]; then
-            BASE_VERSION="${BASH_REMATCH[1]}"  # 1.30.0
-            
-            # Base tag: only major.minor.patch, acts as "latest" for this version
-            BASE_TAG="${BASE_VERSION}-mongo"
-            
-            # Plugin tag: includes cloud patch and plugin revision, no timestamp
-            PLUGIN_TAG="${VERSION%%-[0-9]*T[0-9]*Z}"  # Remove timestamp only
-            
-            # Full tag: everything including timestamp (unique per build)
-            FULL_TAG="$VERSION"
-          else
-            BASE_TAG="$VERSION"
-            PLUGIN_TAG="$VERSION"
-            FULL_TAG="$VERSION"
-          fi
-
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "base_tag=$BASE_TAG" >> $GITHUB_OUTPUT
-          echo "plugin_tag=$PLUGIN_TAG" >> $GITHUB_OUTPUT
-          echo "full_tag=$FULL_TAG" >> $GITHUB_OUTPUT
-          echo "temporal_version=$TEMPORAL_VERSION" >> $GITHUB_OUTPUT
-          echo "timestamp=$TIMESTAMP" >> $GITHUB_OUTPUT
-          echo "unix_timestamp=$UNIX_TIMESTAMP" >> $GITHUB_OUTPUT
-          echo "is_stable=$IS_STABLE" >> $GITHUB_OUTPUT
-
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
           file: ./Dockerfile
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: |
-            ${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.base_tag }}
-            ${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.plugin_tag }}
-            ${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.full_tag }}
+          tags: ${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
             BUILD_DATE=${{ github.event.repository.updated_at }}
-            VCS_REF=${{ github.sha }}
+            VCS_REF=${{ steps.revision.outputs.sha }}
           labels: |
             org.opencontainers.image.title=Temporal Server with MongoDB
             org.opencontainers.image.description=Temporal Server with MongoDB persistence plugin
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.created=${{ github.event.repository.updated_at }}
             org.opencontainers.image.source=${{ github.repositoryUrl }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.revision.outputs.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -138,27 +116,25 @@ jobs:
         continue-on-error: true
 
       - name: Image summary
+        env:
+          IMAGE_REF: ${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          echo "## Docker Image Published 🐳" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Repository:** \`${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Tags:**" >> $GITHUB_STEP_SUMMARY
-          echo "- \`${{ steps.version.outputs.version }}-${{ steps.version.outputs.timestamp }}\` (timestamped)" >> $GITHUB_STEP_SUMMARY
-          echo "- \`dev-${{ steps.version.outputs.temporal_version }}\` (rolling dev)" >> $GITHUB_STEP_SUMMARY
-          if [ "${{ steps.version.outputs.is_stable }}" = "true" ]; then
-            echo "- \`${{ steps.version.outputs.tag }}\` **[STABLE]**" >> $GITHUB_STEP_SUMMARY
-            echo "- \`${{ steps.version.outputs.version }}\` **[STABLE]**" >> $GITHUB_STEP_SUMMARY
-            echo "- \`latest-${{ steps.version.outputs.temporal_version }}\` **[STABLE]**" >> $GITHUB_STEP_SUMMARY
-          fi
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Pull command:**" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
-          if [ "${{ steps.version.outputs.is_stable }}" = "true" ]; then
-            echo "# Stable release:" >> $GITHUB_STEP_SUMMARY
-            echo "docker pull ${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.tag }}" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "# Development build:" >> $GITHUB_STEP_SUMMARY
-            echo "docker pull ${{ env.DOCKER_HUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}-${{ steps.version.outputs.timestamp }}" >> $GITHUB_STEP_SUMMARY
-          fi
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## Docker Image Published 🐳"
+            echo ""
+            echo "**Tag:** \`${IMAGE_REF}\`"
+            echo ""
+            echo "**Digest:** \`${DIGEST}\`"
+            if [[ "$IMAGE_REF" == *-fast ]]; then
+              echo ""
+              echo "> ⚠️ Fast build: the test suite was skipped for this image."
+            fi
+            echo ""
+            echo "**Pull command:**"
+            echo "\`\`\`bash"
+            echo "docker pull ${IMAGE_REF}"
+            echo "# Pinned by digest (recommended for production):"
+            echo "docker pull ${IMAGE_REF%%:*}@${DIGEST}"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
